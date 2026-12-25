@@ -7,7 +7,14 @@ export const getSummary = asyncHandler(async (req, res) => {
 });
 
 export const getRevenueTrends = asyncHandler(async (req, res) => {
-  const trends = await Analytics.getRevenueTrends({ range: req.query.range || '30d' });
+  const { range = '30d', granularity, startDate, endDate, days } = req.query;
+  const trends = await Analytics.getRevenueTrends({
+    range,
+    granularity,
+    startDate,
+    endDate,
+    days,
+  });
   res.json({ success: true, data: trends });
 });
 

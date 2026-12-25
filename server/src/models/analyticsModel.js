@@ -1,55 +1,99 @@
 import { pool } from '../config/db.js';
 
+const TZ = 'Asia/Kolkata';
+
 export const getOverview = async () => {
   const [
     orderStatsRes,
-    customerCountRes,
+    customerStatsRes,
     productCountRes,
     inventoryRes,
     paymentStatsRes,
+    paymentMethodRes,
+    customerGrowthRes,
     recentOrdersRes,
     recentCustomersRes,
+    recentActivityRes,
     topBlazersRes,
   ] = await Promise.all([
-    // Combined Sales Revenue & Order Status Breakdown (single table scan)
+    // Gross sales & order status breakdown (single table scan, excludes cancelled/refunded from gross sales)
     pool.query(`
       SELECT
-        COUNT(*) AS total_orders,
-        COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS total_sales_revenue,
-        COUNT(*) FILTER (WHERE status = 'pending') AS pending_orders,
-        COUNT(*) FILTER (WHERE status = 'confirmed') AS confirmed_orders,
-        COUNT(*) FILTER (WHERE status = 'shipped') AS shipped_orders,
-        COUNT(*) FILTER (WHERE status = 'delivered') AS delivered_orders,
-        COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled_orders
+        COUNT(*)::int AS total_orders,
+        COALESCE(SUM(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0) AS gross_sales,
+        COUNT(*) FILTER (WHERE status = 'pending')::int AS pending_orders,
+        COUNT(*) FILTER (WHERE status = 'confirmed')::int AS confirmed_orders,
+        COUNT(*) FILTER (WHERE status = 'shipped')::int AS shipped_orders,
+        COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered_orders,
+        COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled_orders
       FROM orders
     `),
-    // Customers
-    pool.query("SELECT COUNT(*) AS total_customers FROM users WHERE role = 'customer'"),
-    // Products
-    pool.query('SELECT COUNT(*) AS total_products FROM products WHERE is_active = true'),
-    // Combined Inventory & Low-Stock Counts (single table scan)
+    // Customer analytics: total, new (last 30 days IST), returning (>=2 non-cancelled orders)
     pool.query(`
       SELECT
-        COALESCE(SUM(stock_quantity), 0) AS total_stock,
-        COUNT(DISTINCT product_id) FILTER (WHERE stock_quantity <= 2) AS low_stock_products,
-        COUNT(*) FILTER (WHERE stock_quantity <= 2) AS low_stock_variants
+        (SELECT COUNT(*)::int FROM users WHERE role = 'customer') AS total_customers,
+        (SELECT COUNT(*)::int FROM users WHERE role = 'customer' AND (created_at AT TIME ZONE '${TZ}')::date >= ((NOW() AT TIME ZONE '${TZ}')::date - 30)) AS new_customers,
+        (SELECT COUNT(*)::int FROM (
+          SELECT user_id FROM orders
+          WHERE user_id IS NOT NULL AND status NOT IN ('cancelled', 'refunded')
+          GROUP BY user_id HAVING COUNT(*) >= 2
+        ) r) AS returning_customers
+    `),
+    // Active products
+    pool.query('SELECT COUNT(*)::int AS total_products FROM products WHERE is_active = true'),
+    // Inventory overview
+    pool.query(`
+      SELECT
+        COALESCE(SUM(stock_quantity), 0)::int AS total_stock,
+        COUNT(DISTINCT product_id) FILTER (WHERE stock_quantity <= 2)::int AS low_stock_products,
+        COUNT(*) FILTER (WHERE stock_quantity <= 2)::int AS low_stock_variants
       FROM product_variants
     `),
-    // Payments
+    // Payment analytics (paid revenue excludes cancelled/refunded linked orders; prevents double-counting)
     pool.query(`
       SELECT
-        COUNT(*) FILTER (WHERE status = 'created') AS pending_payments,
-        COUNT(*) FILTER (WHERE status = 'paid') AS successful_payments,
-        COUNT(*) FILTER (WHERE status = 'failed') AS failed_payments,
-        COUNT(*) FILTER (WHERE status = 'refunded') AS refunded_payments
-      FROM payments
+        COUNT(*) FILTER (WHERE p.status = 'created')::int AS pending_payments,
+        COUNT(*) FILTER (WHERE p.status = 'paid')::int AS successful_payments,
+        COUNT(*) FILTER (WHERE p.status = 'failed')::int AS failed_payments,
+        COUNT(*) FILTER (WHERE p.status = 'refunded')::int AS refunded_payments,
+        COALESCE(SUM(p.amount) FILTER (
+          WHERE p.status = 'paid'
+            AND (o.id IS NULL OR o.status NOT IN ('cancelled', 'refunded'))
+        ), 0) AS paid_revenue,
+        COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'refunded'), 0) AS refunded_amount,
+        COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'created'), 0) AS pending_payment_amount
+      FROM payments p
+      LEFT JOIN orders o ON o.id = p.order_id
     `),
-    // Recent Orders (6)
+    // Payment method breakdown
+    pool.query(`
+      SELECT
+        COALESCE(provider::text, 'unknown') AS method,
+        COUNT(*)::int AS count,
+        COUNT(*) FILTER (WHERE status = 'paid')::int AS paid_count,
+        COALESCE(SUM(amount) FILTER (WHERE status = 'paid'), 0) AS paid_amount
+      FROM payments
+      GROUP BY provider
+      ORDER BY paid_amount DESC, count DESC
+    `),
+    // Customer growth (last 6 months in IST)
+    pool.query(`
+      SELECT
+        to_char(date_trunc('month', created_at AT TIME ZONE '${TZ}'), 'YYYY-MM') AS month,
+        COUNT(*)::int AS new_customers
+      FROM users
+      WHERE role = 'customer'
+        AND (created_at AT TIME ZONE '${TZ}') >= date_trunc('month', NOW() AT TIME ZONE '${TZ}') - INTERVAL '5 months'
+      GROUP BY date_trunc('month', created_at AT TIME ZONE '${TZ}')
+      ORDER BY month ASC
+    `),
+    // Recent Orders (LEFT JOIN users so POS/guest orders also appear)
     pool.query(`
       SELECT o.id, o.order_number, o.total, o.status, o.created_at,
-        u.full_name AS customer_name, u.email AS customer_email
+        COALESCE(u.full_name, 'Walk-in Patron') AS customer_name,
+        COALESCE(u.email, '') AS customer_email
       FROM orders o
-      JOIN users u ON u.id = o.user_id
+      LEFT JOIN users u ON u.id = o.user_id
       ORDER BY o.created_at DESC
       LIMIT 6
     `),
@@ -61,15 +105,29 @@ export const getOverview = async () => {
       ORDER BY created_at DESC
       LIMIT 5
     `),
-    // Top Blazers (5)
+    // Recent Administrative Activity (non-sensitive summary from audit_logs)
+    pool.query(`
+      SELECT a.id, a.action, a.entity_type, a.entity_id, a.created_at,
+        COALESCE(u.full_name, 'System') AS actor_name
+      FROM audit_logs a
+      LEFT JOIN users u ON u.id = a.user_id
+      ORDER BY a.created_at DESC
+      LIMIT 6
+    `),
+    // Top Products (5)
     getTopBlazers(5),
   ]);
 
-  const salesRev = Number(orderStatsRes.rows[0]?.total_sales_revenue || 0);
-  const totalRevenue = salesRev;
+  const grossSales = Number(orderStatsRes.rows[0]?.gross_sales || 0);
+  const paidRevenue = Number(paymentStatsRes.rows[0]?.paid_revenue || 0);
+  const refundedAmount = Number(paymentStatsRes.rows[0]?.refunded_amount || 0);
+  const pendingPaymentAmount = Number(paymentStatsRes.rows[0]?.pending_payment_amount || 0);
+  const totalRevenue = paidRevenue;
 
   const totalOrders = Number(orderStatsRes.rows[0]?.total_orders || 0);
-  const totalCustomers = Number(customerCountRes.rows[0]?.total_customers || 0);
+  const totalCustomers = Number(customerStatsRes.rows[0]?.total_customers || 0);
+  const newCustomers = Number(customerStatsRes.rows[0]?.new_customers || 0);
+  const returningCustomers = Number(customerStatsRes.rows[0]?.returning_customers || 0);
   const totalProducts = Number(productCountRes.rows[0]?.total_products || 0);
   const totalStock = Number(inventoryRes.rows[0]?.total_stock || 0);
 
@@ -87,28 +145,33 @@ export const getOverview = async () => {
   const lowStockCount = Number(inventoryRes.rows[0]?.low_stock_products || 0);
   const lowStockVariants = Number(inventoryRes.rows[0]?.low_stock_variants || 0);
 
-  // Return dual camelCase and snake_case for 100% frontend compatibility
   return {
     totalRevenue,
     total_revenue: totalRevenue,
-    salesRevenue: salesRev,
-    sales_revenue: salesRev,
-    rentalRevenue: 0,
-    rental_revenue: 0,
+    paidRevenue,
+    paid_revenue: paidRevenue,
+    grossSales,
+    gross_sales: grossSales,
+    refundedAmount,
+    refunded_amount: refundedAmount,
+    pendingPaymentAmount,
+    pending_payment_amount: pendingPaymentAmount,
+    salesRevenue: grossSales,
+    sales_revenue: grossSales,
 
     totalOrders,
     total_orders: totalOrders,
-    totalRentals: 0,
-    total_rentals: 0,
     totalCustomers,
     total_customers: totalCustomers,
+    newCustomers,
+    new_customers: newCustomers,
+    returningCustomers,
+    returning_customers: returningCustomers,
     totalProducts,
     total_products: totalProducts,
 
     totalStock,
     total_stock: totalStock,
-    totalRentalStock: 0,
-    total_rental_stock: 0,
     total_stock_units: totalStock,
 
     pendingOrders,
@@ -124,15 +187,6 @@ export const getOverview = async () => {
     cancelledOrders,
     cancelled_orders: cancelledOrders,
 
-    activeRentals: 0,
-    active_rentals: 0,
-    overdueRentals: 0,
-    overdue_rentals: 0,
-    returnedRentals: 0,
-    returned_rentals: 0,
-    requestedRentals: 0,
-    requested_rentals: 0,
-
     pendingPayments,
     pending_payments: pendingPayments,
     successfulPayments,
@@ -141,6 +195,17 @@ export const getOverview = async () => {
     failed_payments: failedPayments,
     refundedPayments,
     refunded_payments: refundedPayments,
+    paymentMethods: paymentMethodRes.rows.map((r) => ({
+      method: r.method,
+      count: Number(r.count || 0),
+      paidCount: Number(r.paid_count || 0),
+      paidAmount: Number(r.paid_amount || 0),
+    })),
+
+    customerGrowth: customerGrowthRes.rows.map((r) => ({
+      month: r.month,
+      newCustomers: Number(r.new_customers || 0),
+    })),
 
     lowStockCount,
     low_stock_count: lowStockCount,
@@ -151,57 +216,134 @@ export const getOverview = async () => {
     recent_orders: recentOrdersRes.rows,
     recentCustomers: recentCustomersRes.rows,
     recent_customers: recentCustomersRes.rows,
+    recentActivity: recentActivityRes.rows,
+    recent_activity: recentActivityRes.rows,
     topBlazers: topBlazersRes,
     top_blazers: topBlazersRes,
   };
 };
 
-export const getRevenueTrends = async ({ range = '30d', days: daysParam }) => {
-  let days = 30;
-  if (range === '7d' || daysParam === '7') days = 7;
-  else if (range === '90d' || daysParam === '90') days = 90;
-  else if (range === '1y' || daysParam === '365') days = 365;
-  else if (Number(daysParam)) days = Number(daysParam);
+export const getRevenueTrends = async ({ range = '30d', granularity, startDate, endDate, days: daysParam }) => {
+  // Determine bucket granularity: 'day' | 'week' | 'month'
+  let bucket = 'day';
+  if (granularity === 'weekly' || granularity === 'week' || range === 'weekly') bucket = 'week';
+  else if (granularity === 'monthly' || granularity === 'month' || range === 'monthly') bucket = 'month';
 
-  const { rows: salesTrends } = await pool.query(
-    `SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS date,
-       COALESCE(SUM(total), 0) AS sales_amount
-     FROM orders
-     WHERE status NOT IN ('cancelled', 'refunded')
-       AND created_at >= CURRENT_DATE - INTERVAL '${days} days'
-     GROUP BY date_trunc('day', created_at)
-     ORDER BY date ASC`
+  const params = [];
+  let dateFilterSql = '';
+
+  if (startDate && endDate) {
+    params.push(startDate, endDate);
+    dateFilterSql = `AND (o.created_at AT TIME ZONE '${TZ}')::date BETWEEN $1::date AND $2::date`;
+  } else {
+    let days = 30;
+    if (range === '7d' || daysParam === '7') days = 7;
+    else if (range === '90d' || daysParam === '90') days = 90;
+    else if (range === '1y' || daysParam === '365' || bucket === 'month') days = 365;
+    else if (bucket === 'week' && range === 'weekly') days = 84;
+    else if (Number(daysParam)) days = Math.max(1, Math.min(3650, Number(daysParam)));
+
+    params.push(days);
+    dateFilterSql = `AND (o.created_at AT TIME ZONE '${TZ}')::date >= ((NOW() AT TIME ZONE '${TZ}')::date - ($1::int * INTERVAL '1 day'))`;
+  }
+
+  const formatStr = bucket === 'month' ? 'YYYY-MM' : 'YYYY-MM-DD';
+
+  // Aggregate orders (gross sales + order count) and paid payments separately by bucket to avoid double-counting
+  const { rows: orderRows } = await pool.query(
+    `SELECT
+       to_char(date_trunc('${bucket}', o.created_at AT TIME ZONE '${TZ}'), '${formatStr}') AS date,
+       COUNT(*)::int AS orders_count,
+       COALESCE(SUM(o.total) FILTER (WHERE o.status NOT IN ('cancelled', 'refunded')), 0) AS gross_sales
+     FROM orders o
+     WHERE 1=1 ${dateFilterSql}
+     GROUP BY date_trunc('${bucket}', o.created_at AT TIME ZONE '${TZ}')
+     ORDER BY date ASC`,
+    params
+  );
+
+  let payDateFilterSql = '';
+  if (startDate && endDate) {
+    payDateFilterSql = `AND (p.created_at AT TIME ZONE '${TZ}')::date BETWEEN $1::date AND $2::date`;
+  } else {
+    payDateFilterSql = `AND (p.created_at AT TIME ZONE '${TZ}')::date >= ((NOW() AT TIME ZONE '${TZ}')::date - ($1::int * INTERVAL '1 day'))`;
+  }
+
+  const { rows: payRows } = await pool.query(
+    `SELECT
+       to_char(date_trunc('${bucket}', p.created_at AT TIME ZONE '${TZ}'), '${formatStr}') AS date,
+       COALESCE(SUM(p.amount) FILTER (
+         WHERE p.status = 'paid'
+           AND (o.id IS NULL OR o.status NOT IN ('cancelled', 'refunded'))
+       ), 0) AS paid_revenue,
+       COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'refunded'), 0) AS refunds
+     FROM payments p
+     LEFT JOIN orders o ON o.id = p.order_id
+     WHERE 1=1 ${payDateFilterSql}
+     GROUP BY date_trunc('${bucket}', p.created_at AT TIME ZONE '${TZ}')
+     ORDER BY date ASC`,
+    params
   );
 
   const dateMap = {};
-  for (const s of salesTrends) {
-    dateMap[s.date] = { date: s.date, sales: Number(s.sales_amount), rentals: 0, total: Number(s.sales_amount) };
+  for (const r of orderRows) {
+    dateMap[r.date] = {
+      date: r.date,
+      sales: Number(r.gross_sales || 0),
+      grossSales: Number(r.gross_sales || 0),
+      paidRevenue: 0,
+      refunds: 0,
+      ordersCount: Number(r.orders_count || 0),
+    };
+  }
+  for (const p of payRows) {
+    if (!dateMap[p.date]) {
+      dateMap[p.date] = {
+        date: p.date,
+        sales: 0,
+        grossSales: 0,
+        paidRevenue: 0,
+        refunds: 0,
+        ordersCount: 0,
+      };
+    }
+    dateMap[p.date].paidRevenue = Number(p.paid_revenue || 0);
+    dateMap[p.date].refunds = Number(p.refunds || 0);
   }
 
-  const trends = Object.values(dateMap).sort((a, b) => a.date.localeCompare(b.date));
-  return trends;
+  return Object.values(dateMap).sort((a, b) => a.date.localeCompare(b.date));
 };
 
 export const getTopBlazers = async (limit = 5) => {
+  const safeLimit = Math.max(1, Math.min(20, Number(limit) || 5));
   const { rows } = await pool.query(
-    `SELECT p.id, p.name, p.slug, p.sale_price, c.name AS category_name,
-       COALESCE(SUM(oi.quantity), 0) AS units_sold,
-       COALESCE(SUM(oi.quantity * oi.unit_price), 0) AS revenue,
-       (SELECT url FROM product_images img WHERE img.product_id = p.id ORDER BY img.is_primary DESC LIMIT 1) AS image_url
-     FROM products p
-     JOIN categories c ON c.id = p.category_id
-     LEFT JOIN order_items oi ON oi.product_id = p.id
-     GROUP BY p.id, c.name
-     ORDER BY COALESCE(SUM(oi.quantity), 0) DESC
+    `SELECT
+       COALESCE(p.id, 0) AS id,
+       COALESCE(p.name, oi.product_name, 'Blazer') AS name,
+       COALESCE(p.slug, oi.product_slug, '') AS slug,
+       COALESCE(c.name, 'Sartorial') AS category_name,
+       COALESCE(SUM(oi.quantity), 0)::int AS total_units_sold,
+       COALESCE(SUM(COALESCE(oi.line_total, oi.quantity * oi.unit_price)), 0) AS revenue,
+       COALESCE(
+         MAX((SELECT url FROM product_images img WHERE img.product_id = p.id ORDER BY img.is_primary DESC LIMIT 1)),
+         MAX(oi.product_image_url),
+         MAX(oi.image_url)
+       ) AS image_url
+     FROM order_items oi
+     JOIN orders o ON o.id = oi.order_id AND o.status NOT IN ('cancelled', 'refunded')
+     LEFT JOIN products p ON p.id = oi.product_id
+     LEFT JOIN categories c ON c.id = p.category_id
+     GROUP BY COALESCE(p.id, 0), COALESCE(p.name, oi.product_name, 'Blazer'), COALESCE(p.slug, oi.product_slug, ''), COALESCE(c.name, 'Sartorial')
+     ORDER BY total_units_sold DESC, revenue DESC
      LIMIT $1`,
-    [limit]
+    [safeLimit]
   );
   return rows;
 };
 
 export const getCategoryBreakdown = async () => {
   const { rows } = await pool.query(
-    `SELECT c.name, COUNT(DISTINCT p.id) AS products_count,
+    `SELECT c.name, COUNT(DISTINCT p.id)::int AS products_count,
        COALESCE(SUM(oi.quantity * oi.unit_price), 0) AS total_revenue
      FROM categories c
      LEFT JOIN products p ON p.category_id = c.id

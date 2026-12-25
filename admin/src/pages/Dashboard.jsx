@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { 
-  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
+import {
+  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
 } from 'recharts';
-import { 
-  TrendingUp, ShoppingBag, Calendar, Users, AlertTriangle, 
-  Package, CheckCircle2, XCircle, CreditCard, ArrowUpRight, Clock
+import {
+  TrendingUp, ShoppingBag, Users, Package, CheckCircle2, Clock,
+  CreditCard, ArrowUpRight, RefreshCw, Activity
 } from 'lucide-react';
 import { api, resolveMediaUrl } from '../services/api';
 import styles from '../styles/adminShared.module.css';
@@ -14,6 +14,8 @@ export default function Dashboard() {
   const [summary, setSummary] = useState(null);
   const [revenueTrends, setRevenueTrends] = useState([]);
   const [timeRange, setTimeRange] = useState('30d');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
   const [chartLoading, setChartLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -24,8 +26,8 @@ export default function Dashboard() {
         setLoading(true);
         setError('');
         const [sumRes, revRes] = await Promise.all([
-          api.get('/analytics/summary').catch(() => ({ data: {} })),
-          api.get(`/analytics/revenue?range=${timeRange}`).catch(() => ({ data: [] })),
+          api.get('/analytics/summary'),
+          api.get(`/analytics/revenue?range=${timeRange}`),
         ]);
         setSummary(sumRes.data || {});
         setRevenueTrends(revRes.data || []);
@@ -39,11 +41,27 @@ export default function Dashboard() {
   }, []);
 
   const handleRangeChange = async (newRange) => {
-    if (newRange === timeRange) return;
     setTimeRange(newRange);
     setChartLoading(true);
     try {
       const res = await api.get(`/analytics/revenue?range=${newRange}`);
+      setRevenueTrends(res.data || []);
+    } catch {
+      // keep existing trends on failure
+    } finally {
+      setChartLoading(false);
+    }
+  };
+
+  const handleCustomRangeApply = async (e) => {
+    e.preventDefault();
+    if (!customStart || !customEnd || customStart > customEnd) return;
+    setTimeRange('custom');
+    setChartLoading(true);
+    try {
+      const res = await api.get(
+        `/analytics/revenue?startDate=${encodeURIComponent(customStart)}&endDate=${encodeURIComponent(customEnd)}`
+      );
       setRevenueTrends(res.data || []);
     } catch {
       // keep existing trends on failure
@@ -71,16 +89,27 @@ export default function Dashboard() {
     return <div className={styles.loadingSpinner}>Loading executive dashboard...</div>;
   }
 
-  const recentOrders = summary?.recent_orders || summary?.recentOrders || [];
-  const recentCustomers = summary?.recent_customers || summary?.recentCustomers || [];
-  const topBlazers = summary?.top_blazers || summary?.topBlazers || [];
+  const recentOrders = summary?.recentOrders || [];
+  const recentCustomers = summary?.recentCustomers || [];
+  const recentActivity = summary?.recentActivity || [];
+  const topBlazers = summary?.topBlazers || [];
+  const customerGrowth = summary?.customerGrowth || [];
+  const paymentMethods = summary?.paymentMethods || [];
+
+  const orderStatusBreakdown = [
+    { label: 'Pending', count: summary?.pendingOrders ?? 0, badge: styles.badgeWarning },
+    { label: 'Confirmed', count: summary?.confirmedOrders ?? 0, badge: styles.badgeInfo },
+    { label: 'Shipped', count: summary?.shippedOrders ?? 0, badge: styles.badgeInfo },
+    { label: 'Delivered', count: summary?.deliveredOrders ?? 0, badge: styles.badgeSuccess },
+    { label: 'Cancelled', count: summary?.cancelledOrders ?? 0, badge: styles.badgeDanger },
+  ];
 
   return (
     <div>
       <div className={styles.pageHeader}>
         <div>
           <h1>Majestic Executive Overview</h1>
-          <p className={styles.subtitle}>Sathy Road Atelier & Nationwide Luxury Blazer Operations</p>
+          <p className={styles.subtitle}>Real-Time Atelier Operations, Revenue &amp; Inventory Analytics</p>
         </div>
         <div className={styles.headerActions}>
           <Link to="/products" className={styles.btnPrimary}>Manage Catalog</Link>
@@ -88,51 +117,68 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {error && <div className={`${styles.badge} ${styles.badgeDanger}`} style={{ marginBottom: '1rem', display: 'block' }}>{error}</div>}
+      {error && (
+        <div className={`${styles.badge} ${styles.badgeDanger}`} style={{ marginBottom: '1rem', display: 'block' }}>
+          {error}
+        </div>
+      )}
 
-      {/* Primary KPI Grid */}
+      {/* 1. Primary KPI Cards */}
       <div className={styles.kpiGrid}>
         <div className={styles.kpiCard}>
           <div className={styles.kpiLabel}>
-            <span>Total Gross Revenue</span>
-            <TrendingUp size={18} color="#e5e5e5" />
+            <span>Total Revenue</span>
+            <TrendingUp size={18} color="#111111" />
           </div>
-          <div className={styles.kpiValue}>{formatCurrency(summary?.total_revenue ?? summary?.totalRevenue)}</div>
+          <div className={styles.kpiValue}>{formatCurrency(summary?.paidRevenue ?? summary?.totalRevenue)}</div>
           <div className={styles.kpiMeta}>
-            Retail Sales Turnover
+            Gross Sales: {formatCurrency(summary?.grossSales)} • Refunds: {formatCurrency(summary?.refundedAmount)}
           </div>
         </div>
 
         <div className={styles.kpiCard}>
           <div className={styles.kpiLabel}>
-            <span>Purchase Orders</span>
-            <ShoppingBag size={18} color="#c0c0c0" />
+            <span>Total Orders</span>
+            <ShoppingBag size={18} color="#555555" />
           </div>
-          <div className={styles.kpiValue}>{summary?.total_orders ?? summary?.totalOrders ?? 0}</div>
+          <div className={styles.kpiValue}>{summary?.totalOrders ?? 0}</div>
           <div className={styles.kpiMeta}>
-            {summary?.pending_orders ?? summary?.pendingOrders ?? 0} awaiting fulfillment
+            {summary?.cancelledOrders ?? 0} cancelled across all channels
           </div>
         </div>
 
         <div className={styles.kpiCard}>
           <div className={styles.kpiLabel}>
-            <span>Registered Patrons</span>
-            <Users size={18} color="#c0c0c0" />
+            <span>Total Customers</span>
+            <Users size={18} color="#555555" />
           </div>
-          <div className={styles.kpiValue}>{summary?.total_customers ?? summary?.totalCustomers ?? 0}</div>
+          <div className={styles.kpiValue}>{summary?.totalCustomers ?? 0}</div>
           <div className={styles.kpiMeta}>
-            Active luxury client accounts
+            {summary?.newCustomers ?? 0} new (30d) • {summary?.returningCustomers ?? 0} returning
           </div>
         </div>
 
         <div className={styles.kpiCard}>
           <div className={styles.kpiLabel}>
-            <span>Active Blazer Catalog</span>
-            <Package size={18} color="#c0c0c0" />
+            <span>Total Products</span>
+            <Package size={18} color="#555555" />
           </div>
-          <div className={styles.kpiValue}>{summary?.total_products ?? summary?.totalProducts ?? 0}</div>
+          <div className={styles.kpiValue}>{summary?.totalProducts ?? 0}</div>
           <div className={styles.kpiMeta}>
-            {summary?.total_stock_units ?? summary?.totalStockUnits ?? 0} units across variants
+            {summary?.totalStock ?? 0} units in stock • {summary?.lowStockCount ?? 0} low-stock
+          </div>
+        </div>
+
+        <div className={styles.kpiCard}>
+          <div className={styles.kpiLabel}>
+            <span>Pending Orders</span>
+            <Clock size={18} color="#e5a93c" />
+          </div>
+          <div className={styles.kpiValue} style={{ color: (summary?.pendingOrders > 0) ? '#b7791f' : 'inherit' }}>
+            {summary?.pendingOrders ?? 0}
+          </div>
+          <div className={styles.kpiMeta}>
+            Awaiting confirmation &amp; dispatch
           </div>
         </div>
 
@@ -141,110 +187,285 @@ export default function Dashboard() {
             <span>Completed Orders</span>
             <CheckCircle2 size={18} color="#2ed573" />
           </div>
-          <div className={styles.kpiValue} style={{ color: '#2ed573' }}>
-            {summary?.completed_orders ?? summary?.completedOrders ?? 0}
+          <div className={styles.kpiValue} style={{ color: '#1b8a4b' }}>
+            {summary?.completedOrders ?? 0}
           </div>
           <div className={styles.kpiMeta}>
-            Successfully delivered to clients
-          </div>
-        </div>
-
-        <div className={styles.kpiCard}>
-          <div className={styles.kpiLabel}>
-            <span>Cancelled Orders</span>
-            <XCircle size={18} color="#ff4757" />
-          </div>
-          <div className={styles.kpiValue} style={{ color: (summary?.cancelled_orders > 0) ? '#ff4757' : 'inherit' }}>
-            {summary?.cancelled_orders ?? summary?.cancelledOrders ?? 0}
-          </div>
-          <div className={styles.kpiMeta}>
-            Order cancellations / voids
-          </div>
-        </div>
-
-        <div className={styles.kpiCard}>
-          <div className={styles.kpiLabel}>
-            <span>Pending Payments</span>
-            <CreditCard size={18} color="#e5a93c" />
-          </div>
-          <div className={styles.kpiValue} style={{ color: (summary?.pending_payments > 0) ? '#e5a93c' : 'inherit' }}>
-            {summary?.pending_payments ?? summary?.pendingPayments ?? 0}
-          </div>
-          <div className={styles.kpiMeta}>
-            Unfinalized checkout sessions
-          </div>
-        </div>
-
-        <div className={styles.kpiCard}>
-          <div className={styles.kpiLabel}>
-            <span>Low-Stock Blazers</span>
-            <AlertTriangle size={18} color="#ffa502" />
-          </div>
-          <div className={styles.kpiValue} style={{ color: (summary?.low_stock_products > 0) ? '#ffa502' : 'inherit' }}>
-            {summary?.low_stock_products ?? summary?.low_stock_count ?? summary?.lowStockCount ?? 0}
-          </div>
-          <div className={styles.kpiMeta}>
-            Products requiring atelier re-order
+            Delivered to patrons
           </div>
         </div>
       </div>
 
-      {/* Dynamic Revenue Chart with Time Range Filter */}
+      {/* 2. Revenue Analytics (Daily, Weekly, Monthly, Custom Date Range) */}
       <div className={styles.chartBox} style={{ marginBottom: 'var(--space-4)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '0.75rem' }}>
           <div>
-            <h3 style={{ margin: 0 }}>Revenue Trajectory</h3>
-            <span style={{ fontSize: '0.8rem', color: 'var(--color-silver)' }}>
-              Sales volume and order revenue trends
+            <h3 style={{ margin: 0 }}>Revenue Analytics</h3>
+            <span style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary, #666666)' }}>
+              Paid revenue vs. gross sales (excluding cancelled &amp; refunded orders)
             </span>
           </div>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            {['7d', '30d', '90d', '1y'].map((rng) => (
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            {[
+              { id: '7d', label: '7D Daily' },
+              { id: '30d', label: '30D Daily' },
+              { id: 'weekly', label: 'Weekly' },
+              { id: 'monthly', label: 'Monthly' },
+            ].map((rng) => (
               <button
-                key={rng}
-                onClick={() => handleRangeChange(rng)}
-                className={timeRange === rng ? styles.btnPrimary : styles.btnSecondary}
+                key={rng.id}
+                type="button"
+                onClick={() => handleRangeChange(rng.id)}
+                className={timeRange === rng.id ? styles.btnPrimary : styles.btnSecondary}
                 style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem' }}
               >
-                {rng === '7d' ? '7 Days' : rng === '30d' ? '30 Days' : rng === '90d' ? '90 Days' : '1 Year'}
+                {rng.label}
               </button>
             ))}
+            <form onSubmit={handleCustomRangeApply} style={{ display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="date"
+                aria-label="Start date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                style={{ padding: '0.3rem 0.45rem', fontSize: '0.78rem', border: '1px solid #ddd', borderRadius: '4px' }}
+              />
+              <span style={{ fontSize: '0.75rem', color: '#666' }}>to</span>
+              <input
+                type="date"
+                aria-label="End date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                style={{ padding: '0.3rem 0.45rem', fontSize: '0.78rem', border: '1px solid #ddd', borderRadius: '4px' }}
+              />
+              <button type="submit" className={timeRange === 'custom' ? styles.btnPrimary : styles.btnSecondary} style={{ padding: '0.35rem 0.65rem', fontSize: '0.78rem' }}>
+                Apply
+              </button>
+            </form>
           </div>
         </div>
 
         {chartLoading ? (
-          <div style={{ height: 320, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888' }}>
-            Updating trend graph...
+          <div style={{ height: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888' }}>
+            Updating revenue analytics...
           </div>
-        ) : revenueTrends && revenueTrends.length > 0 ? (
-          <div style={{ height: 320, width: '100%' }}>
+        ) : revenueTrends.length > 0 ? (
+          <div style={{ height: 300, width: '100%' }}>
             <ResponsiveContainer>
-              <AreaChart data={revenueTrends} margin={{ top: 10, right: 30, left: 10, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorSales" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#ffffff" stopOpacity={0.85}/>
-                    <stop offset="95%" stopColor="#ffffff" stopOpacity={0.05}/>
-                  </linearGradient>
-                </defs>
+              <AreaChart data={revenueTrends} margin={{ top: 10, right: 24, left: 10, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#EFEFEF" />
                 <XAxis dataKey="date" stroke="#888" fontSize={12} />
                 <YAxis stroke="#888" fontSize={12} tickFormatter={(v) => `₹${v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v}`} />
                 <Tooltip
-                  contentStyle={{ background: '#FFFFFF', border: '1px solid #E5E5E5', color: '#111111', borderRadius: '4px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)' }}
-                  formatter={(val) => [formatCurrency(val), 'Sartorial Sales']}
+                  contentStyle={{ background: '#FFFFFF', border: '1px solid #E5E5E5', color: '#111111', borderRadius: '4px' }}
+                  formatter={(val, name) => [formatCurrency(val), name]}
                 />
-                <Area type="monotone" dataKey="sales" name="Sartorial Sales" stroke="#111111" fillOpacity={1} fill="url(#colorSales)" strokeWidth={2} />
+                <Legend />
+                <Area type="monotone" dataKey="grossSales" name="Gross Sales" stroke="#888888" fill="#888888" fillOpacity={0.12} strokeWidth={2} />
+                <Area type="monotone" dataKey="paidRevenue" name="Paid Revenue" stroke="#111111" fill="#111111" fillOpacity={0.18} strokeWidth={2} />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         ) : (
-          <div className={styles.emptyState}>No transaction activity recorded for this period.</div>
+          <div className={styles.emptyState}>No revenue transactions recorded for this period.</div>
         )}
       </div>
 
-      {/* Two Column Layout: Recent Orders & Top-Selling Blazers */}
-      <div className={styles.dashboardTwoColGrid}>
-        {/* Recent Orders Table */}
+      {/* 3. Order Trends & Status Breakdown + 4. Customer Analytics */}
+      <div className={styles.dashboardTwoColGrid} style={{ marginBottom: 'var(--space-4)' }}>
+        {/* Order Analytics */}
+        <div className={styles.chartBox}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
+            <div>
+              <h3 style={{ margin: 0 }}>Order Trends &amp; Status</h3>
+              <span style={{ fontSize: '0.78rem', color: '#666' }}>Orders over selected period and fulfillment status</span>
+            </div>
+            <Link to="/orders" className={styles.btnSecondary} style={{ padding: '0.3rem 0.65rem', fontSize: '0.8rem' }}>
+              Orders <ArrowUpRight size={14} style={{ marginLeft: '4px' }} />
+            </Link>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+            {orderStatusBreakdown.map((st) => (
+              <span key={st.label} className={`${styles.badge} ${st.badge}`}>
+                {st.label}: {st.count}
+              </span>
+            ))}
+          </div>
+
+          {revenueTrends.length > 0 ? (
+            <div style={{ height: 220, width: '100%' }}>
+              <ResponsiveContainer>
+                <BarChart data={revenueTrends} margin={{ top: 5, right: 16, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EFEFEF" />
+                  <XAxis dataKey="date" stroke="#888" fontSize={11} />
+                  <YAxis stroke="#888" fontSize={11} allowDecimals={false} />
+                  <Tooltip />
+                  <Bar dataKey="ordersCount" name="Orders" fill="#111111" radius={[3, 3, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className={styles.emptyState}>No order trend data recorded for this period.</div>
+          )}
+        </div>
+
+        {/* Customer Analytics */}
+        <div className={styles.chartBox}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
+            <div>
+              <h3 style={{ margin: 0 }}>Customer Analytics</h3>
+              <span style={{ fontSize: '0.78rem', color: '#666' }}>
+                Total: {summary?.totalCustomers ?? 0} • New (30d): {summary?.newCustomers ?? 0} • Returning: {summary?.returningCustomers ?? 0}
+              </span>
+            </div>
+            <Link to="/customers" className={styles.btnSecondary} style={{ padding: '0.3rem 0.65rem', fontSize: '0.8rem' }}>
+              Customers <ArrowUpRight size={14} style={{ marginLeft: '4px' }} />
+            </Link>
+          </div>
+
+          {customerGrowth.length > 0 ? (
+            <div style={{ height: 252, width: '100%' }}>
+              <ResponsiveContainer>
+                <BarChart data={customerGrowth} margin={{ top: 5, right: 16, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EFEFEF" />
+                  <XAxis dataKey="month" stroke="#888" fontSize={11} />
+                  <YAxis stroke="#888" fontSize={11} allowDecimals={false} />
+                  <Tooltip />
+                  <Bar dataKey="newCustomers" name="New Patrons" fill="#4A5568" radius={[3, 3, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className={styles.emptyState}>No customer registration growth data recorded yet.</div>
+          )}
+        </div>
+      </div>
+
+      {/* 5. Payment Analytics & 6. Product Analytics */}
+      <div className={styles.dashboardTwoColGrid} style={{ marginBottom: 'var(--space-4)' }}>
+        {/* Payment Analytics */}
+        <div className={styles.chartBox}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <CreditCard size={18} />
+              <h3 style={{ margin: 0 }}>Payment Analytics</h3>
+            </div>
+            <Link to="/payments" className={styles.btnSecondary} style={{ padding: '0.3rem 0.65rem', fontSize: '0.8rem' }}>
+              Payments <ArrowUpRight size={14} style={{ marginLeft: '4px' }} />
+            </Link>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+            <span className={`${styles.badge} ${styles.badgeSuccess}`}>Successful: {summary?.successfulPayments ?? 0}</span>
+            <span className={`${styles.badge} ${styles.badgeWarning}`}>Pending: {summary?.pendingPayments ?? 0}</span>
+            <span className={`${styles.badge} ${styles.badgeDanger}`}>Failed: {summary?.failedPayments ?? 0}</span>
+            <span className={`${styles.badge} ${styles.badgeDefault}`}>
+              Refunds: {summary?.refundedPayments ?? 0} ({formatCurrency(summary?.refundedAmount)})
+            </span>
+          </div>
+
+          <div className={styles.tableWrapper}>
+            <table className={styles.table} style={{ fontSize: '0.85rem' }}>
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Transactions</th>
+                  <th>Paid Count</th>
+                  <th>Paid Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paymentMethods.length > 0 ? (
+                  paymentMethods.map((pm) => (
+                    <tr key={pm.method}>
+                      <td style={{ textTransform: 'uppercase', fontWeight: 600 }}>{pm.method}</td>
+                      <td>{pm.count}</td>
+                      <td>{pm.paidCount}</td>
+                      <td><strong>{formatCurrency(pm.paidAmount)}</strong></td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan="4" className={styles.emptyState}>No payment records recorded yet.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Product & Inventory Analytics */}
+        <div className={styles.chartBox}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
+            <div>
+              <h3 style={{ margin: 0 }}>Best-Selling Products &amp; Inventory</h3>
+              <span style={{ fontSize: '0.78rem', color: '#666' }}>
+                Active Products: {summary?.totalProducts ?? 0} • Total Stock: {summary?.totalStock ?? 0} • Low Stock: {summary?.lowStockCount ?? 0}
+              </span>
+            </div>
+            <Link to="/products" className={styles.btnSecondary} style={{ padding: '0.3rem 0.65rem', fontSize: '0.8rem' }}>
+              Catalog <ArrowUpRight size={14} style={{ marginLeft: '4px' }} />
+            </Link>
+          </div>
+          <div className={styles.tableWrapper}>
+            <table className={styles.table} style={{ fontSize: '0.85rem' }}>
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Category</th>
+                  <th>Units Sold</th>
+                  <th>Revenue</th>
+                </tr>
+              </thead>
+              <tbody>
+                {topBlazers.length > 0 ? (
+                  topBlazers.map((b, idx) => (
+                    <tr key={`${b.id}-${b.name}-${idx}`}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                          {b.image_url ? (
+                            <img
+                              src={resolveMediaUrl(b.image_url)}
+                              alt={b.name}
+                              loading="lazy"
+                              width="36"
+                              height="48"
+                              onError={(e) => {
+                                if (!e.currentTarget.dataset.fb) {
+                                  e.currentTarget.dataset.fb = '1';
+                                  e.currentTarget.src = '/assets/products/imperial-navy-velvet-front.webp';
+                                }
+                              }}
+                              style={{ width: 36, height: 48, objectFit: 'cover', borderRadius: 3, border: '1px solid #E5E5E5' }}
+                            />
+                          ) : (
+                            <div style={{ width: 36, height: 48, background: '#F7F7F7', border: '1px solid #E5E5E5', borderRadius: 3, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                              <Package size={16} color="#888" />
+                            </div>
+                          )}
+                          <div style={{ fontWeight: 600, color: '#111111' }}>{b.name}</div>
+                        </div>
+                      </td>
+                      <td style={{ color: '#666666' }}>{b.category_name || 'Blazer'}</td>
+                      <td><strong>{b.total_units_sold || 0}</strong></td>
+                      <td><strong>{formatCurrency(b.revenue)}</strong></td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan="4" className={styles.emptyState}>No product sales recorded yet.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* 7. Recent Activity: Recent Orders, Recent Customers & Admin Activity */}
+      <div className={styles.dashboardTwoColGrid} style={{ marginBottom: 'var(--space-4)' }}>
+        {/* Recent Orders */}
         <div className={styles.chartBox}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
             <h3 style={{ margin: 0 }}>Recent Orders</h3>
@@ -274,16 +495,10 @@ export default function Dashboard() {
                       </td>
                       <td>
                         <div style={{ color: '#111111' }}>{o.customer_name || 'Client'}</div>
-                        <div style={{ fontSize: '0.75rem', color: '#666666' }}>{o.customer_email}</div>
+                        <div style={{ fontSize: '0.75rem', color: '#666666' }}>{o.customer_email || '—'}</div>
                       </td>
-                      <td>
-                        <strong style={{ color: '#111111' }}>{formatCurrency(o.total)}</strong>
-                      </td>
-                      <td>
-                        <span className={getOrderStatusBadge(o.status)}>
-                          {o.status}
-                        </span>
-                      </td>
+                      <td><strong>{formatCurrency(o.total)}</strong></td>
+                      <td><span className={getOrderStatusBadge(o.status)}>{o.status}</span></td>
                       <td style={{ color: '#999', fontSize: '0.8rem' }}>
                         {new Date(o.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                       </td>
@@ -299,81 +514,10 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Top-Selling Blazers */}
+        {/* Recent Customers */}
         <div className={styles.chartBox}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
-            <h3 style={{ margin: 0 }}>Top-Selling Sartorial Blazers</h3>
-            <Link to="/products" className={styles.btnSecondary} style={{ padding: '0.3rem 0.65rem', fontSize: '0.8rem' }}>
-              Catalog <ArrowUpRight size={14} style={{ marginLeft: '4px' }} />
-            </Link>
-          </div>
-          <div className={styles.tableWrapper}>
-            <table className={styles.table} style={{ fontSize: '0.85rem' }}>
-              <thead>
-                <tr>
-                  <th>Blazer</th>
-                  <th>Category</th>
-                  <th>Units Sold</th>
-                  <th>Revenue</th>
-                </tr>
-              </thead>
-              <tbody>
-                {topBlazers.length > 0 ? (
-                  topBlazers.map((b) => (
-                    <tr key={b.id}>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                          {b.image_url ? (
-                            <img
-                              src={resolveMediaUrl(b.image_url)}
-                              alt={b.name}
-                              loading="lazy"
-                              width="36"
-                              height="48"
-                              onError={(e) => {
-                                if (!e.currentTarget.dataset.fb) {
-                                  e.currentTarget.dataset.fb = '1';
-                                  e.currentTarget.src = '/assets/products/imperial-navy-velvet-front.webp';
-                                }
-                              }}
-                              style={{ width: 36, height: 48, objectFit: 'cover', borderRadius: 3, border: '1px solid #E5E5E5' }}
-                            />
-                          ) : (
-                            <div style={{ width: 36, height: 48, background: '#F7F7F7', border: '1px solid #E5E5E5', borderRadius: 3, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                              <Package size={16} color="#888" />
-                            </div>
-                          )}
-                          <div>
-                            <div style={{ fontWeight: 600, color: '#111111' }}>{b.name}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td style={{ color: '#666666' }}>{b.category_name || 'Blazer'}</td>
-                      <td>
-                        <span style={{ fontWeight: 600, color: '#111111' }}>{b.total_units_sold || 0}</span>
-                      </td>
-                      <td>
-                        <strong style={{ color: '#111111' }}>{formatCurrency(b.revenue)}</strong>
-                      </td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan="4" className={styles.emptyState}>No sales data available.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      {/* Two Column Layout: Recent Patron Registrations & Quick Shortcuts */}
-      <div className={styles.dashboardSecondaryGrid}>
-        {/* Recent Registered Patrons */}
-        <div className={styles.chartBox}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
-            <h3 style={{ margin: 0 }}>Recent Patron Registrations</h3>
+            <h3 style={{ margin: 0 }}>Recent Customers</h3>
             <Link to="/customers" className={styles.btnSecondary} style={{ padding: '0.3rem 0.65rem', fontSize: '0.8rem' }}>
               View All <ArrowUpRight size={14} style={{ marginLeft: '4px' }} />
             </Link>
@@ -392,11 +536,9 @@ export default function Dashboard() {
                 {recentCustomers.length > 0 ? (
                   recentCustomers.map((c) => (
                     <tr key={c.id}>
+                      <td style={{ fontWeight: 600, color: '#111111' }}>{c.full_name}</td>
                       <td>
-                        <div style={{ fontWeight: 600, color: '#111111' }}>{c.full_name}</div>
-                      </td>
-                      <td>
-                        <div style={{ color: '#111111', fontSize: '0.8rem' }}>{c.email}</div>
+                        <div style={{ color: '#111111', fontSize: '0.8rem' }}>{c.email || '—'}</div>
                         <div style={{ color: '#666666', fontSize: '0.75rem' }}>{c.phone || '—'}</div>
                       </td>
                       <td style={{ color: '#666666', fontSize: '0.8rem' }}>
@@ -411,7 +553,47 @@ export default function Dashboard() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan="4" className={styles.emptyState}>No patrons registered yet.</td>
+                    <td colSpan="4" className={styles.emptyState}>No customers registered yet.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Recent Administrative Activity & Operational Shortcuts */}
+      <div className={styles.dashboardSecondaryGrid}>
+        <div className={styles.chartBox}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '1rem' }}>
+            <Activity size={18} />
+            <h3 style={{ margin: 0 }}>Recent Administrative Activity</h3>
+          </div>
+          <div className={styles.tableWrapper}>
+            <table className={styles.table} style={{ fontSize: '0.85rem' }}>
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Entity</th>
+                  <th>Actor</th>
+                  <th>When</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentActivity.length > 0 ? (
+                  recentActivity.map((act) => (
+                    <tr key={act.id}>
+                      <td style={{ fontWeight: 600 }}>{act.action}</td>
+                      <td style={{ color: '#666' }}>{act.entity_type}{act.entity_id ? ` #${act.entity_id}` : ''}</td>
+                      <td>{act.actor_name}</td>
+                      <td style={{ color: '#888', fontSize: '0.8rem' }}>
+                        {new Date(act.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan="4" className={styles.emptyState}>No recent administrative activity recorded.</td>
                   </tr>
                 )}
               </tbody>
@@ -419,7 +601,6 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Operational Shortcuts & Health */}
         <div className={styles.chartBox}>
           <h3 style={{ marginBottom: '1rem' }}>Atelier Operational Shortcuts</h3>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '1.5rem' }}>
@@ -436,27 +617,23 @@ export default function Dashboard() {
               Store Settings
             </Link>
           </div>
-
-          <h4 style={{ fontSize: '0.85rem', color: '#666666', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.75rem', fontWeight: 600 }}>
-            Action Items & Alerts
-          </h4>
           <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #E5E5E5', paddingBottom: '0.5rem' }}>
               <span>Orders Awaiting Fulfillment</span>
               <Link to="/orders" className={`${styles.badge} ${styles.badgeWarning}`}>
-                {summary?.pending_orders ?? summary?.pendingOrders ?? 0} Review
+                {summary?.pendingOrders ?? 0} Review
               </Link>
             </li>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #222', paddingBottom: '0.5rem' }}>
-              <span>Overdue Garment Rentals</span>
-              <Link to="/rental-bookings" className={`${styles.badge} ${styles.badgeDanger}`}>
-                {summary?.overdue_rentals ?? summary?.overdueRentals ?? 0} Settle
+            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #E5E5E5', paddingBottom: '0.5rem' }}>
+              <span>Pending Payments</span>
+              <Link to="/payments" className={`${styles.badge} ${styles.badgeDefault}`}>
+                {summary?.pendingPayments ?? 0} Inspect
               </Link>
             </li>
             <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Low Inventory Variants (&lt; 2 units)</span>
+              <span>Low Inventory Variants (&le; 2 units)</span>
               <Link to="/inventory" className={`${styles.badge} ${styles.badgeDefault}`}>
-                {summary?.low_stock_products ?? summary?.low_stock_count ?? summary?.lowStockCount ?? 0} Restock
+                {summary?.lowStockVariants ?? 0} Restock
               </Link>
             </li>
           </ul>
