@@ -13,7 +13,7 @@ import Logo from './Logo';
 import styles from './AuthForm.module.css';
 
 export default function AuthForm({ mode = 'login' }) {
-  const { login, requestRegisterOtp, resendRegisterOtp, verifyRegisterOtp, adminLogin } = useAuth();
+  const { login, register, adminLogin } = useAuth();
   const { addToCart } = useCart();
   const { loadWishlist } = useWishlist();
   const { success, error: toastError } = useToast();
@@ -31,9 +31,6 @@ export default function AuthForm({ mode = 'login' }) {
   const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
-  const [otpStep, setOtpStep] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
-  const [otpCooldown, setOtpCooldown] = useState(0);
 
   // UI status states
   const [error, setError] = useState('');
@@ -61,9 +58,6 @@ export default function AuthForm({ mode = 'login' }) {
 
   useEffect(() => {
     setShowPassword(false);
-    setOtpStep(false);
-    setOtpCode('');
-    setOtpCooldown(0);
     if (cooldown <= 0) {
       setError('');
     }
@@ -71,14 +65,6 @@ export default function AuthForm({ mode = 'login' }) {
     setEmail('');
     setPassword('');
   }, [activeRole, mode]);
-
-  useEffect(() => {
-    if (otpCooldown <= 0) return;
-    const timer = setInterval(() => {
-      setOtpCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [otpCooldown]);
 
   // Rate-limit cooldown timer
   useEffect(() => {
@@ -119,8 +105,17 @@ export default function AuthForm({ mode = 'login' }) {
     }
 
     if (mode === 'register') {
-      if (password.length < 8) {
-        setError('Password must be at least 8 characters long.');
+      if (!fullName.trim()) {
+        setError('Please enter your full name.');
+        return;
+      }
+      const trimmedPhone = phone.trim();
+      if (!trimmedPhone || !/^[0-9+\-\s]{8,15}$/.test(trimmedPhone)) {
+        setError('Please enter a valid phone number.');
+        return;
+      }
+      if (password.length < 8 || password.length > 72) {
+        setError('Password must be between 8 and 72 characters long.');
         return;
       }
       if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
@@ -133,29 +128,13 @@ export default function AuthForm({ mode = 'login' }) {
 
     try {
       if (mode === 'register') {
-        if (!otpStep) {
-          const res = await requestRegisterOtp({
-            fullName: fullName.trim(),
-            phone: phone.trim(),
-            email: trimmedEmail,
-            password,
-          });
-          setOtpStep(true);
-          setOtpCooldown(res.data?.resendCooldownSeconds || 60);
-          setActionSuccess(`We sent a 6-digit verification code to ${trimmedEmail}.`);
-          setBusy(false);
-          return;
-        }
-
-        const cleanOtp = otpCode.trim();
-        if (!/^\d{6}$/.test(cleanOtp)) {
-          setError('Please enter the 6-digit verification code sent to your email.');
-          setBusy(false);
-          return;
-        }
-
-        const authenticatedUser = await verifyRegisterOtp({ email: trimmedEmail, otp: cleanOtp });
-        success('Email verified and account created successfully. Welcome to Majestic Blazer.');
+        const authenticatedUser = await register({
+          fullName: fullName.trim(),
+          phone: phone.trim(),
+          email: trimmedEmail,
+          password,
+        });
+        success('Account created successfully. Welcome to Majestic Blazer.');
         const pending = getPendingGuestAction();
         const returnTo = location.state?.from || pending?.returnUrl || '/';
         const result = await executePendingGuestAction({
@@ -330,160 +309,99 @@ export default function AuthForm({ mode = 'login' }) {
 
         {/* Authentication Form */}
         <form className={styles.form} onSubmit={onSubmit} noValidate>
-          {mode === 'register' && otpStep ? (
+          {mode === 'register' && (
             <>
               <label>
-                6-DIGIT VERIFICATION CODE
+                FULL NAME
                 <input
-                  name="otp"
+                  name="fullName"
                   type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  placeholder="Enter 6-digit code"
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  autoComplete="one-time-code"
+                  placeholder="e.g. Arvind Rajan"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  autoComplete="name"
                   disabled={busy || cooldown > 0}
                   required
                 />
               </label>
-
-              <div className={styles.forgotRow} style={{ justifyContent: 'space-between' }}>
-                <button
-                  type="button"
-                  className={styles.forgotBtn}
-                  disabled={busy}
-                  onClick={() => {
-                    setOtpStep(false);
-                    setOtpCode('');
-                    setError('');
-                    setActionSuccess('');
-                  }}
-                >
-                  ← Change Email
-                </button>
-                <button
-                  type="button"
-                  className={styles.forgotBtn}
-                  disabled={busy || otpCooldown > 0}
-                  onClick={async () => {
-                    setError('');
-                    setActionSuccess('');
-                    setBusy(true);
-                    try {
-                      const res = await resendRegisterOtp({ email: email.trim() });
-                      setOtpCooldown(res.data?.resendCooldownSeconds || 60);
-                      setActionSuccess(`A new verification code was sent to ${email.trim()}.`);
-                    } catch (err) {
-                      if (err.status === 429 && err.retryAfter) {
-                        setOtpCooldown(Number(err.retryAfter));
-                      }
-                      setError(err.message || 'Unable to resend verification code.');
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  {otpCooldown > 0 ? `Resend Code (${otpCooldown}s)` : 'Resend Code'}
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              {mode === 'register' && (
-                <>
-                  <label>
-                    FULL NAME
-                    <input
-                      name="fullName"
-                      type="text"
-                      placeholder="e.g. Arvind Rajan"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      autoComplete="name"
-                      disabled={busy || cooldown > 0}
-                      required
-                    />
-                  </label>
-                  <label>
-                    PHONE NUMBER
-                    <input
-                      name="phone"
-                      type="tel"
-                      placeholder="e.g. 8903238882"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      autoComplete="tel"
-                      disabled={busy || cooldown > 0}
-                    />
-                  </label>
-                </>
-              )}
-
               <label>
-                {activeRole === 'admin' && mode === 'login' ? 'ADMIN EMAIL' : 'EMAIL ADDRESS'}
+                PHONE NUMBER
                 <input
-                  name="email"
-                  type="email"
-                  placeholder={activeRole === 'admin' && mode === 'login' ? 'e.g. majesticblazer04@gmail.com' : 'e.g. patron@example.com'}
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  autoComplete="email"
+                  name="phone"
+                  type="tel"
+                  placeholder="e.g. 8903238882"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  autoComplete="tel"
                   disabled={busy || cooldown > 0}
                   required
                 />
               </label>
-
-              <label>
-                {activeRole === 'admin' && mode === 'login' ? 'ADMIN PASSWORD' : 'PASSWORD'}
-                <div className={styles.passwordWrap}>
-                  <input
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    className={styles.passwordInput}
-                    placeholder={
-                      mode === 'register'
-                        ? 'Min 8 chars, 1 letter, 1 number'
-                        : 'Your account password'
-                    }
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                    disabled={busy || cooldown > 0}
-                    required
-                  />
-                  <button
-                    type="button"
-                    className={styles.passwordToggle}
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    aria-pressed={showPassword}
-                    title={showPassword ? 'Hide password' : 'Show password'}
-                    disabled={busy || cooldown > 0}
-                  >
-                    {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
-                  </button>
-                </div>
-              </label>
-
-              {/* Forgot Password link (Customer mode only) */}
-              {mode === 'login' && activeRole === 'customer' && (
-                <div className={styles.forgotRow}>
-                  <button
-                    type="button"
-                    className={styles.forgotBtn}
-                    disabled={busy || cooldown > 0}
-                    onClick={() => {
-                      setForgotEmail(email);
-                      setForgotMsg('');
-                      setShowForgot(true);
-                    }}
-                  >
-                    Forgot your password?
-                  </button>
-                </div>
-              )}
             </>
+          )}
+
+          <label>
+            {activeRole === 'admin' && mode === 'login' ? 'ADMIN EMAIL' : 'EMAIL ADDRESS'}
+            <input
+              name="email"
+              type="email"
+              placeholder={activeRole === 'admin' && mode === 'login' ? 'e.g. majesticblazer04@gmail.com' : 'e.g. patron@example.com'}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
+              disabled={busy || cooldown > 0}
+              required
+            />
+          </label>
+
+          <label>
+            {activeRole === 'admin' && mode === 'login' ? 'ADMIN PASSWORD' : 'PASSWORD'}
+            <div className={styles.passwordWrap}>
+              <input
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                className={styles.passwordInput}
+                placeholder={
+                  mode === 'register'
+                    ? 'Min 8 chars, 1 letter, 1 number'
+                    : 'Your account password'
+                }
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                disabled={busy || cooldown > 0}
+                required
+              />
+              <button
+                type="button"
+                className={styles.passwordToggle}
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+                title={showPassword ? 'Hide password' : 'Show password'}
+                disabled={busy || cooldown > 0}
+              >
+                {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+              </button>
+            </div>
+          </label>
+
+          {/* Forgot Password link (Customer mode only) */}
+          {mode === 'login' && activeRole === 'customer' && (
+            <div className={styles.forgotRow}>
+              <button
+                type="button"
+                className={styles.forgotBtn}
+                disabled={busy || cooldown > 0}
+                onClick={() => {
+                  setForgotEmail(email);
+                  setForgotMsg('');
+                  setShowForgot(true);
+                }}
+              >
+                Forgot your password?
+              </button>
+            </div>
           )}
 
           {/* Primary Action Button */}
@@ -493,7 +411,7 @@ export default function AuthForm({ mode = 'login' }) {
             ) : busy ? (
               <span>Authenticating...</span>
             ) : mode === 'register' ? (
-              <span>{otpStep ? 'VERIFY & CREATE ACCOUNT' : 'SEND VERIFICATION CODE'}</span>
+              <span>CREATE ACCOUNT</span>
             ) : activeRole === 'admin' ? (
               <span>SECURE ADMIN SIGN IN</span>
             ) : (

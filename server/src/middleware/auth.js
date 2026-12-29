@@ -24,6 +24,9 @@ export const authenticate = async (req, res, next) => {
   try {
     const payload = jwt.verify(token, env.jwt.secret);
     userId = Number(payload.sub);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return next(new AppError('Invalid or expired token', 401));
+    }
   } catch (jwtErr) {
     return next(new AppError('Invalid or expired token', 401));
   }
@@ -56,9 +59,11 @@ export const optionalAuthenticate = async (req, res, next) => {
   try {
     const payload = jwt.verify(token, env.jwt.secret);
     const userId = Number(payload.sub);
-    const { rows } = await pool.query('SELECT id, role, is_active FROM users WHERE id = $1 LIMIT 1', [userId]);
-    if (rows.length && rows[0].is_active) {
-      req.user = { id: rows[0].id, role: rows[0].role };
+    if (Number.isInteger(userId) && userId > 0) {
+      const { rows } = await pool.query('SELECT id, role, is_active FROM users WHERE id = $1 LIMIT 1', [userId]);
+      if (rows.length && rows[0].is_active) {
+        req.user = { id: rows[0].id, role: rows[0].role };
+      }
     }
   } catch {
     // Ignore invalid/expired optional tokens for public listing routes
